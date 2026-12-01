@@ -12,6 +12,7 @@ this file name and in the default run names.)
   CUDA_VISIBLE_DEVICES=0 python scripts/train_coordinates_hand.py --task Box-200 --skip-train   # evaluate an existing run
   CUDA_VISIBLE_DEVICES=0 python scripts/train_coordinates_hand.py --task Box-200 --smoke        # 20 updates, 256 envs: setup check
   CUDA_VISIBLE_DEVICES=0 python scripts/train_coordinates_hand.py --task Box-200 --hand allegro_hand   # another hand
+  CUDA_VISIBLE_DEVICES=0 python scripts/train_coordinates_hand.py --task Box-200 --efficient            # EFFICIENT.md
 
 Other hands (--hand, default inspire_hand): the hand-graph and contact rewards follow the hand's finger correspondence
 (dexmachina/envs/finger_spec.py), the fingertip-gap scale is the hand's retargeting scaling_factor unless --hand-graph-scale
@@ -26,6 +27,11 @@ After training, the native best-training-reward checkpoint is evaluated with the
 deterministic, corrected first observation) and scored with ADD-AUC (dexmachina/eval/compute_add.py), then re-recorded
 from the same start state and scored with Contact-AUC (dexmachina/eval/slip_record.py + slip_auc.py; needs the MANO export,
 --mano or $CH_MANO_EXPORT).
+
+--efficient trains with the efficient setting of EFFICIENT.md (about 3 times fewer updates) and replaces the best-training-
+reward checkpoint by checkpoint selection: every periodic checkpoint is evaluated with the same protocol, and the one with the
+highest ADD-AUC among those with 100% SP-SR and MP-SR is kept (best_checkpoint.json in the run folder). A run without such a
+checkpoint is reported at its last checkpoint.
 
 The repository goes first on the children's PYTHONPATH; entries already on PYTHONPATH (for example a patched Genesis
 checkout) follow it.
@@ -57,6 +63,12 @@ TASKS = {
 OTHER_HAND_LONG_CLIP = {'imitation': 0.2, 'contact': 2.0, 'bc': 0.2}
 LONG_CLIP_TASKS = ('Ketchup-300', 'Waffleiron-300', 'Notebook-300')
 
+# Efficient setting (EFFICIENT.md): fixed budget of updates per task, and the options that differ from the paper's runs.
+EFFICIENT_UPDATES = {'Box-200': 1500, 'Ketchup-100': 1500, 'Mixer-170': 1500,
+                     'Ketchup-300': 2000, 'Mixer-300': 2000, 'Notebook-300': 2000, 'Waffleiron-300': 2000}
+EFFICIENT_SET = {'--rsi_min_gap': '2', '--save_freq': '100'}             # replaces the paper's 40 and 5000
+EFFICIENT_ADD = ['--max_lr', '0.003', '--kl_unbias', '--release_nan_lanes']
+
 COMMON = """-B 12000 -obf -obt --actuate_object --retarget_name para --horizon 16 -imw 0.5 --gain_mode all --curr_schedule rsi
 --learning_rate 0.0003 --contact_beta 10 --upper_ratios 0.9 0.9 1 --save_freq 5000 --group_collisions --fixed_mode uniform
 --uniform_mode slow --action_penalty 0.01 --dialback_ep_len 30 --skip_grad --task_rew_betas 10 1 5 --use_retarget_contact
@@ -83,7 +95,7 @@ def hand_prefix(hand):
 
 
 def training_command(task, seed, experiment, project, python, *, smoke=False, hand='inspire_hand', hand_graph_scale=None,
-                     bc_weight=None):
+                     bc_weight=None, efficient=False):
     clip, epochs, zero, low, imi, con, bc, wait, deque, bin_frames, deadline, ramp, thres = TASKS[task]
     if hand != 'inspire_hand' and task in LONG_CLIP_TASKS:
         imi, con, bc = OTHER_HAND_LONG_CLIP['imitation'], OTHER_HAND_LONG_CLIP['contact'], OTHER_HAND_LONG_CLIP['bc']
@@ -100,6 +112,11 @@ def training_command(task, seed, experiment, project, python, *, smoke=False, ha
     common[common.index('SCALE')] = str(scale)
     command = [python, str(REPO / 'dexmachina/rl/train_rl_games.py'), *common, *per_task, '--seed', str(seed),
                '-exp', experiment, '--wandb_project', project]
+    if efficient:
+        command[command.index('--max_epochs') + 1] = str(EFFICIENT_UPDATES[task])
+        for flag, value in EFFICIENT_SET.items():
+            command[command.index(flag) + 1] = value
+        command += EFFICIENT_ADD
     if smoke:   # a few minutes end to end: same flags, 256 envs, 20 updates, assistance off at the end
         for flag, value in (('-B', '256'), ('--max_epochs', '20'), ('--num_zero_epoch', '0'), ('--save_freq', '10'),
                             ('--study_profile', 'validation')):
@@ -112,6 +129,57 @@ def run_dir(experiment, hand='inspire_hand'):
     if len(runs) != 1:
         sys.exit(f'expected one run folder for {experiment}, found {[str(r) for r in runs]}')
     return runs[0]
+
+
+def _evaluate(python, env, checkpoint, manifest, hand, obj, periodic, log):
+    """The paper's evaluation of one checkpoint: eval_rl_games, then ADD-AUC and SP-SR / MP-SR / MPPE. Returns its folder."""
+    folder = checkpoint.parent.parent / f'{checkpoint.stem}_eval_all_policy'
+    steps = [[python, '-m', 'dexmachina.rl.eval_rl_games', '--checkpoint', str(checkpoint), '--num_envs', '100',
+              '--all_policy_envs', '--eval-seed', '1042', '--eval-reset-manifest', str(manifest),
+              *(['--periodic-checkpoint'] if periodic else [])],
+             [python, '-m', 'dexmachina.eval.compute_add', '--input', str(folder / 'eval_ep0.npy'), '--obj_name', obj],
+             [python, '-m', 'baselines.track2_metrics', '--input', str(folder / 'eval_ep0.npy'), '--obj_name', obj]]
+    with open(log, 'w') as out:
+        for step in steps:
+            subprocess.run(step, cwd=REPO, env=env, check=True, stdout=out, stderr=subprocess.STDOUT)
+    return folder
+
+
+def select_checkpoint(python, env, rd, hand, manifest, obj, every, workers):
+    """Checkpoint selection of the efficient setting: evaluate every periodic checkpoint whose update is a multiple of
+    `every`, keep the highest ADD-AUC among those with 100% SP-SR and MP-SR. Without such a checkpoint the run counts as
+    failed and is reported at its last checkpoint. Writes best_checkpoint.json in the run folder and returns its record."""
+    import concurrent.futures
+    import json
+    import re
+    found = {}
+    for path in (rd / 'nn').glob(f'last_{hand}_ep_*_rew_*.pth'):
+        update = int(re.match(rf'last_{re.escape(hand)}_ep_(\d+)_rew_', path.name).group(1))
+        if update % every == 0:
+            found[update] = path
+    if not found:
+        sys.exit(f'no periodic checkpoints in {rd / "nn"}')
+    logs = rd / 'selection_logs'
+    logs.mkdir(exist_ok=True)
+    updates = sorted(found)
+    # the first evaluation writes the start-state manifest if it does not exist yet; the others only read it
+    folders = {updates[0]: _evaluate(python, env, found[updates[0]], manifest, hand, obj, True, logs / f'{updates[0]}.log')}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = {u: pool.submit(_evaluate, python, env, found[u], manifest, hand, obj, True, logs / f'{u}.log')
+                for u in updates[1:]}
+        folders.update({u: job.result() for u, job in jobs.items()})
+    scores = []
+    for u in updates:
+        add = json.loads((folders[u] / 'add_stats.json').read_text())['auc']['overall']
+        kit = json.loads((folders[u] / 'track2_metrics.json').read_text())
+        scores.append(dict(update=u, checkpoint=found[u].name, add_auc=add, sp_sr=kit['sp_sr'], mp_sr=kit['mp_sr'],
+                           mppe_cm=kit['mppe_cm']))
+    passing = [x for x in scores if x['sp_sr'] >= 1.0 and x['mp_sr'] >= 1.0]
+    selected = max(passing, key=lambda x: x['add_auc']) if passing else scores[-1]
+    record = dict(rule='highest ADD-AUC among checkpoints with 100% SP-SR and MP-SR; without one, the last checkpoint',
+                  every=every, failed=not passing, selected=selected, checkpoints=scores)
+    (rd / 'best_checkpoint.json').write_text(json.dumps(record, indent=2))
+    return record
 
 
 def main():
@@ -134,12 +202,17 @@ def main():
                     help='MANO export (export_mano_vertices.py) for Contact-AUC')
     ap.add_argument('--skip-train', action='store_true', help='evaluate an existing run with this name')
     ap.add_argument('--smoke', action='store_true', help='setup check: 256 envs, 20 updates (run name gets _smoke)')
+    ap.add_argument('--efficient', action='store_true',
+                    help='efficient setting of EFFICIENT.md: fixed budget, checkpoint selection (run name gets _efficient)')
+    ap.add_argument('--selection-workers', type=int, default=3,
+                    help='with --efficient: checkpoints evaluated at the same time on the GPU (default 3)')
     ap.add_argument('--dry-run', action='store_true', help='print the commands and exit')
     args = ap.parse_args()
 
     python = sys.executable
     clip = TASKS[args.task][0]
-    experiment = args.experiment or f'coordinates-hand_{args.task.lower()}_seed{args.seed}' + ('_smoke' if args.smoke else '')
+    experiment = args.experiment or (f'coordinates-hand_{args.task.lower()}_seed{args.seed}' + ('_efficient' if args.efficient else '')
+                                     + ('_smoke' if args.smoke else ''))
     hand_tag = '' if args.hand == 'inspire_hand' else f'_{args.hand}'      # Inspire paths are unchanged
     manifest = Path(args.reset_manifest) if args.reset_manifest else (
         REPO / 'resets' / (args.task.lower() + hand_tag + ('_smoke' if args.smoke else '')) / 'evaluation_reset.json')
@@ -147,7 +220,7 @@ def main():
     env = dict(os.environ, PYTHONPATH=pythonpath, PYTHONNOUSERSITE='1', PYTHONUNBUFFERED='1', PYTHONDONTWRITEBYTECODE='1',
                TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
     train = training_command(args.task, args.seed, experiment, args.project, python, smoke=args.smoke, hand=args.hand,
-                             hand_graph_scale=args.hand_graph_scale, bc_weight=args.bc_weight)
+                             hand_graph_scale=args.hand_graph_scale, bc_weight=args.bc_weight, efficient=args.efficient)
     if args.dry_run:
         print(shlex.join(train))
         return
@@ -161,14 +234,22 @@ def main():
                      'use an environment set up by scripts/setup_dexmachina_env.sh')
         subprocess.run(train, cwd=REPO, env=env, check=True)
     rd = run_dir(experiment, args.hand)
-    checkpoint = rd / 'nn' / f'{args.hand}.pth'
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([python, '-m', 'dexmachina.rl.eval_rl_games', '--checkpoint', str(checkpoint),
-                    '--num_envs', '100', '--all_policy_envs', '--eval-seed', '1042', '--eval-reset-manifest', str(manifest)],
-                   cwd=REPO, env=env, check=True)
-    subprocess.run([python, '-m', 'dexmachina.eval.compute_add', '--input',
-                    str(rd / f'{args.hand}_eval_all_policy' / 'eval_ep0.npy'), '--obj_name', clip.split('-')[0]],
-                   cwd=REPO, env=env, check=True)
+    if args.efficient:
+        every = int(train[train.index('--save_freq') + 1])
+        record = select_checkpoint(python, env, rd, args.hand, manifest, clip.split('-')[0], every, args.selection_workers)
+        checkpoint = rd / 'nn' / record['selected']['checkpoint']
+        sel = record['selected']
+        print(f"[{args.task} seed {args.seed}] {'FAILED, last checkpoint' if record['failed'] else 'selected'}: update "
+              f"{sel['update']}  ADD-AUC {100 * sel['add_auc']:.1f}  SP-SR {100 * sel['sp_sr']:.0f}  MP-SR {100 * sel['mp_sr']:.0f}")
+    else:
+        checkpoint = rd / 'nn' / f'{args.hand}.pth'
+        subprocess.run([python, '-m', 'dexmachina.rl.eval_rl_games', '--checkpoint', str(checkpoint),
+                        '--num_envs', '100', '--all_policy_envs', '--eval-seed', '1042', '--eval-reset-manifest', str(manifest)],
+                       cwd=REPO, env=env, check=True)
+        subprocess.run([python, '-m', 'dexmachina.eval.compute_add', '--input',
+                        str(rd / f'{args.hand}_eval_all_policy' / 'eval_ep0.npy'), '--obj_name', clip.split('-')[0]],
+                       cwd=REPO, env=env, check=True)
     slip = rd / 'slip'
     if not (slip / 'recording.npz').exists():
         subprocess.run([python, '-m', 'dexmachina.eval.slip_record', '--checkpoint', str(checkpoint),

@@ -226,6 +226,10 @@ def main():
     parser.add_argument('--accept-selection', action='append', default=[],
                         help='also accept this checkpoint selection rule in final_checkpoint.json (default: only '
                              'native_best_training_reward), e.g. best_zero_help_training_return')
+    parser.add_argument('--periodic-checkpoint', action='store_true',
+                        help='evaluate a periodic checkpoint nn/last_<hand>_ep_<N>_rew_<R>.pth of a --ablation_protocol '
+                             'dexmachina run instead of its best-training-reward checkpoint (checkpoint selection of '
+                             'EFFICIENT.md)')
     # Deprecated no-op, hidden: kept so older commands parse; the first observation is always re-read from the simulator.
     parser.add_argument('--first-obs', choices=('corrected', 'auto'), default='corrected', help=argparse.SUPPRESS)
     parser.add_argument('--output_render', '-or', action='store_true') # if not ture, don't show the retargeted reference
@@ -407,11 +411,14 @@ def main():
         protocol['object_state_sampling'] = 'post_physics_pre_reset_v2'
     if study_protocol == 'dexmachina':
         from pathlib import Path
-        from dexmachina.rl.final_checkpoint import validate_training_checkpoint
-        primary, selection = validate_training_checkpoint(
-            Path(ckpt_path), saved_training_config, study_protocol,
-            accept_selections=('native_best_training_reward', *args.accept_selection),
-        )
+        from dexmachina.rl.final_checkpoint import periodic_checkpoint, validate_training_checkpoint
+        if args.periodic_checkpoint:
+            primary, selection = periodic_checkpoint(Path(ckpt_path), resume_path, saved_training_config)
+        else:
+            primary, selection = validate_training_checkpoint(
+                Path(ckpt_path), saved_training_config, study_protocol,
+                accept_selections=('native_best_training_reward', *args.accept_selection),
+            )
         if primary.resolve() != Path(resume_path).resolve():
             raise ValueError('DexMachina primary evaluation requires the native best training reward checkpoint')
         protocol.update(

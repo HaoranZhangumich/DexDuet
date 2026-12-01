@@ -85,6 +85,11 @@ def build_parser():
     parser.add_argument("--learning_rate", "-lr", type=float, default=0.0003, help="Learning rate for the agent.") 
     parser.add_argument("--wandb_project", "-wp", type=str, default="dexmachina", help="WandB project name.")
     parser.add_argument("--save_freq", "-sf", type=int, default=1000)
+    parser.add_argument("--max_lr", type=float, default=None,
+                        help="ceiling of the adaptive learning rate (rl_games: 1e-2); EFFICIENT.md uses 3e-3")
+    parser.add_argument("--kl_unbias", action="store_true",
+                        help="remove the bias of rl_games' KL estimate before the adaptive learning-rate rule "
+                             "(dexmachina/rl/efficient_training.py; EFFICIENT.md)")
     parser.add_argument("--study_profile", choices=("auto", "pilot", "validation"), default="auto")
     parser.add_argument("--caps_temporal_coefficient", type=float, default=0.0)
     parser.add_argument("--caps_temporal_gate", choices=("none", "task_reward", "ref_motion", "task_reward_ref_motion"), default="none",
@@ -253,6 +258,14 @@ def main():
         )
     if module_protocol and args.marl_baseline is None:
         configure_training_protocol(agent_cfg, args, env.unwrapped.learner_cfg)
+    if args.max_lr is not None or args.kl_unbias:
+        if not (module_protocol and args.marl_baseline is None
+                and agent_cfg['params']['config'].get('lr_schedule') == 'adaptive'):
+            raise ValueError('--max_lr and --kl_unbias need --ablation_protocol dexmachina (adaptive learning rate)')
+        if args.max_lr is not None:
+            agent_cfg['params']['config']['max_lr'] = float(args.max_lr)
+        if args.kl_unbias:
+            agent_cfg['params']['config']['kl_unbias'] = True
 
     if args.caps_temporal_coefficient > 0:
         wrist_indices = []

@@ -298,6 +298,9 @@ class AblationPPOAgent(A2CAgent):
                     robot.action_from_idxs[dof]]) for dof in robot.wrist_dof_idxs)
             if self.caps_temporal_option["wrist_action_indices"] != expected_indices:
                 raise ValueError("CAPS configured wrist indices differ from the robot action mapping")
+        # --max_lr / --kl_unbias (efficient setting, dexmachina/rl/efficient_training.py); no effect when unset
+        from dexmachina.rl.efficient_training import configure_scheduler
+        configure_scheduler(self, params["config"])
 
     def _caps_gated(self):
         option = self.caps_temporal_option

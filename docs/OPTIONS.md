@@ -39,6 +39,21 @@ Without these options the trainer uses DexMachina's unified policy, as in ablati
 Both rewards follow the finger correspondence of the hand's retargeting (`dexmachina/envs/finger_spec.py`), so a hand with
 fewer fingers than the human's uses only the matched fingers.
 
+## Efficient setting ([../EFFICIENT.md](../EFFICIENT.md))
+
+Off by default; the paper's runs do not use them. `scripts/train_coordinates_hand.py --efficient` sets all of them.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--rsi_min_gap 2` | 40 | Updates between two changes of the same start segment's assistance. |
+| `--max_epochs` | per task | A fixed budget of updates: 1,500 for Box-200, Ketchup-100 and Mixer-170, 2,000 for the 300-frame demonstrations. |
+| `--save_freq 100` | 5000 | A checkpoint every 100 updates, for the checkpoint selection. |
+| `--max_lr 0.003` | rl_games, 1e-2 | Ceiling of the adaptive learning rate. |
+| `--kl_unbias` | off | The adaptive learning-rate rule sees rl_games' KL estimate with its bias removed (`dexmachina/rl/efficient_training.py`). |
+| `--release_nan_lanes` | off | An environment whose state becomes non-finite counts as one failed episode, and its flag is cleared at the reset (`dexmachina/envs/nan_lanes.py`). Training only. |
+
+Checkpoint selection: `eval_rl_games.py --periodic-checkpoint` evaluates a periodic checkpoint `nn/last_<hand>_ep_<N>_rew_<R>.pth`; the launcher evaluates every one and keeps the highest ADD-AUC among those with 100% SP-SR and MP-SR (`best_checkpoint.json`).
+
 ## Evaluation (`dexmachina/rl/eval_rl_games.py`)
 
 | Option | What it does |
@@ -48,6 +63,7 @@ fewer fingers than the human's uses only the matched fingers.
 | `--eval-reset-manifest` | The frozen start state per hand and demonstration, checked byte for byte before the first action. |
 | `--zero-pose-last-lane` | For DexMachina's released checkpoints: the last rollout starts from DexMachina's zero hand pose, as in their evaluator. |
 | `--accept-selection` | Accepts a checkpoint that was not selected by the best training reward (two Inspire runs, REPRODUCE.md, section 2.2). |
+| `--periodic-checkpoint` | Evaluates a periodic checkpoint of the run instead (efficient setting). |
 
 Contact-AUC: `python -m dexmachina.eval.slip_record` records an evaluation rollout, and `python -m dexmachina.eval.slip_auc
 <recording> --mano <MANO export>` scores it.

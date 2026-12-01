@@ -169,6 +169,8 @@ def get_all_env_cfg(args, device, load_retarget_data=True):
     env_cfg['num_envs'] = num_envs
     env_cfg['early_reset_threshold'] = args.early_reset_threshold
     env_cfg['refresh_after_reset'] = not getattr(args, 'legacy_reset_obs', False)
+    if getattr(args, 'release_nan_lanes', False):   # only when set, so the configs of earlier runs are unchanged
+        env_cfg['release_nan_lanes'] = True
     env_cfg['early_reset_aux_thres'] = dict(con=args.aux_reset_thres[0], imi=args.aux_reset_thres[1], bc=args.aux_reset_thres[2])
     env_cfg['episode_length'] = ep_len
     env_cfg['observe_tip_dist'] = args.observe_tip_dist
@@ -475,6 +477,9 @@ def get_common_argparser():
     parser.add_argument('--rsi_grace_bank', type=float, default=0.0)
     parser.add_argument('--rsi_frame0_share', type=float, default=0.0,
                         help='share of RSI starts always at frame 0, the evaluation start (0 = off)')
+    parser.add_argument('--release_nan_lanes', action='store_true',
+                        help='score an environment with a non-finite state as one failed episode and clear its flag at the reset, '
+                             'in training (dexmachina/envs/nan_lanes.py; EFFICIENT.md)')
     parser.add_argument('--fixed_mode', type=str, default='uniform', choices=['exp', 'lin', 'uniform'])
     parser.add_argument('--decay_rew', '-drw', action='store_true')
     parser.add_argument('--wait_epochs', type=int, default=500)

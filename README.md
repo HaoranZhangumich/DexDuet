@@ -21,6 +21,10 @@
 
 DexDuet learns a bimanual robot policy from a single human demonstration and keeps the human's hand–object contacts.
 
+> **This branch, `efficient`,** adds an efficient training setting: on the Inspire main table it trains with 3.1 times fewer
+> updates and reaches the same ADD-AUC over all 35 runs. What changes, how to run it and every result are in
+> [EFFICIENT.md](EFFICIENT.md). The rest of this README describes `main`.
+
 Our entry to the NVIDIA V2D Challenge is built on DexDuet. The code for all three tiers is in
 [RCL-Robotics/nv-v2d-challenge-rcl-group-solution](https://github.com/RCL-Robotics/nv-v2d-challenge-rcl-group-solution).
 

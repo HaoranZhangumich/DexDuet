@@ -8,6 +8,7 @@ completed updates, the environment transitions and the stop reason. The evaluato
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 DEFAULT_HAND = "inspire_hand"
@@ -66,6 +67,26 @@ def record_training_end(algo, run_dir, hand, protocol, transitions, *, max_epoch
     with open(os.path.join(str(run_dir), 'final_checkpoint.json'), 'x') as stream:
         json.dump(selection, stream, indent=2)
     return selection
+
+
+PERIODIC_CHECKPOINT = re.compile(r'^last_(?P<name>.+)_ep_(?P<epoch>\d+)_rew_.*\.pth$')
+
+
+def periodic_checkpoint(run_dir: Path, checkpoint, expected: dict):
+    """A periodic checkpoint nn/last_<hand>_ep_<N>_rew_<R>.pth of this run, for the checkpoint selection of the efficient
+    setting (eval_rl_games.py --periodic-checkpoint, EFFICIENT.md). Checks that it is in the run's nn/ folder, has the run's
+    agent name and stores update N."""
+    checkpoint = Path(checkpoint).resolve()
+    if checkpoint.parent != (Path(run_dir) / 'nn').resolve():
+        raise RuntimeError(f'{checkpoint} is not in the run folder {run_dir}/nn')
+    match = PERIODIC_CHECKPOINT.match(checkpoint.name)
+    if match is None or match['name'] != (expected.get('name') or DEFAULT_HAND):
+        raise RuntimeError(f'{checkpoint.name} is not a periodic checkpoint last_<hand>_ep_<N>_rew_<R>.pth of this run')
+    import torch
+    epoch = int(match['epoch'])
+    if int(torch.load(checkpoint, map_location='cpu', weights_only=False).get('epoch', -1)) != epoch:
+        raise RuntimeError(f'{checkpoint.name} does not store update {epoch}')
+    return checkpoint, dict(selection='periodic_checkpoint', epoch=epoch, completed_updates=epoch)
 
 
 def validate_training_checkpoint(run_dir: Path, expected: dict, protocol: str,

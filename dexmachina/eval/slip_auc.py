@@ -434,9 +434,10 @@ def main():
         **{f'human_slip_{s}_{p}': fz['gate'][s, p]['slip'].astype(np.float32) for s in SIDES for p in PARTS},
         **{f'slip_{s}_{p}': fz['slip'][s, p].astype(np.float32) for s in SIDES for p in PARTS})
     c = res['controls']
-    print(f"{meta.get('task') or meta['clip']} Slip-AUC {res['slip_auc']:.4f} CI {np.round(res['ci95'], 4).tolist()} | coverage "
-          f"{res['coverage']:.3f} slip score when touching {res['slip_score_when_touching']:.3f} lost {res['lost_share']:.3f} | "
-          f"hand-only {c['hand_only']:.3f} object-only {c['object_only']:.3f} human {c['human_reference']:.3f} | "
+    f = lambda v, spec: 'n/a' if v is None else format(v, spec)   # e.g. no score when touching for a hand that never touches
+    print(f"{meta.get('task') or meta['clip']} Slip-AUC {f(res['slip_auc'], '.4f')} CI {np.round(res['ci95'], 4).tolist()} | coverage "
+          f"{f(res['coverage'], '.3f')} slip score when touching {f(res['slip_score_when_touching'], '.3f')} lost {f(res['lost_share'], '.3f')} | "
+          f"hand-only {f(c['hand_only'], '.3f')} object-only {f(c['object_only'], '.3f')} human {f(c['human_reference'], '.3f')} | "
           f"ADD-AUC {add_rec:.4f} (recorded {meta['add_auc']:.4f})")
 
 

@@ -485,6 +485,11 @@ class BaseEnv:
         self.rew_dict = dict()
         self.obs_dict = dict()
         self.is_eval = env_cfg.get('is_eval', False) # if eval, have the option of skipping some env idxs for vis
+        # --release_nan_lanes (efficient setting, dexmachina/envs/nan_lanes.py): training only
+        self.nan_release = None
+        if env_cfg.get('release_nan_lanes', False) and not self.is_eval:
+            from dexmachina.envs.nan_lanes import NanLaneRelease
+            self.nan_release = NanLaneRelease(self.num_envs, self.device)
         self._step_env_idxs = policy_controlled_env_indices(
             self.num_envs, is_eval=self.is_eval,
             eval_reference_env=env_cfg.get('eval_reference_env', True),
@@ -1156,6 +1161,7 @@ class BaseEnv:
     def reset_idx(self, env_idxs=[]):
         if len(env_idxs) == 0:
             return  
+        nan_lanes = self.nan_release.before_reset(self, env_idxs) if self.nan_release is not None else None
         self.randomization.on_reset_idx(env_idxs)
         progressed = self.episode_length_buf[env_idxs] - self.episode_start_buf[env_idxs]
         progressed_avg = torch.mean(progressed.float()).item()
@@ -1266,6 +1272,8 @@ class BaseEnv:
         if self.use_contact_reward:
             self.contact_link_pos[env_idxs] = 0.0
             self.contact_link_valid[env_idxs] = False  
+        if self.nan_release is not None:
+            self.nan_release.after_reset(self, nan_lanes)
          
     def reset(self): 
         # reset all envs
@@ -1409,6 +1417,8 @@ class BaseEnv:
             zero_gains, gains_decayed, reason = self.curriculum.set_curriculum(epoch_num)
             if verbose: 
                 print(reason) 
+                if self.nan_release is not None:
+                    print(f"Epoch {epoch_num}: non-finite environments {self.nan_release.counts}")
             rew_weights_decayed = False
             if zero_gains and self.ablation_protocol != 'v2':
                 rew_weights_decayed = self.curriculum.decay_reward_weights(self.reward_module)
